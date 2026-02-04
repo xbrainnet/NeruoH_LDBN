@@ -9,7 +9,7 @@ import numpy as np
 from scipy.linalg import expm
 from torch.nn import init
 
-from kuo.layer import SH_weights
+from layer import SH_weights
 from layer import CS_loss
 
 
@@ -33,7 +33,6 @@ class GCN(nn.Module):
         self.gcn2 = GCNLayer(hidden_dim, hidden_dim)
 
     def forward(self, X, adj):
-        # 第一层图卷积 + ReLU 激活函数
         X = self.gcn1(X, adj)
         X = F.relu(X)
         X = self.gcn2(X, adj)
@@ -81,6 +80,8 @@ class HemisphericEncoder(nn.Module):
         self.W1 = nn.Parameter(torch.Tensor(input_dim, hidden_dim))
         self.W2 = nn.Parameter(torch.Tensor(hidden_dim, output_dim))
         self.reset_parameters()
+        self.cnn1 = nn.Conv2d(1, 1, 3, padding=1)
+        self.cnn2 = nn.Conv2d(1, 1, 3, padding=1)
 
     def reset_parameters(self):
         nn.init.xavier_uniform_(self.W1)
@@ -109,7 +110,6 @@ class HemisphericEncoder(nn.Module):
                     torch.zeros_like(heat_kernel),
                     heat_kernel
                 )
-
             heat_kernels.append(heat_kernel)
         heat_kernel_batch = torch.stack(heat_kernels, dim=0)  # (batch_size, n, n)
         return heat_kernel_batch
@@ -123,11 +123,14 @@ class HemisphericEncoder(nn.Module):
         layer1 = F.relu(torch.bmm(K_heat, XW1))  # (batch_size, n, hidden_dim)
         # layer1: (batch_size, n, hidden_dim), W2: (hidden_dim, output_dim)
         layer1W2 = torch.matmul(layer1, self.W2)  # (batch_size, n, output_dim)
-        layer2 = F.relu(torch.bmm(K_heat, layer1W2))  # (batch_size, n, output_dim)
-        # Z = torch.sum(layer2, dim=1)  # (batch_size, output_dim) - 沿节点维度求和
+        layer2 = torch.unsqueeze(layer1W2, dim=1)
+        layer2 = self.cnn1(layer2)
+        layer2 = torch.squeeze(layer2, dim=1)
+        layer3 = F.relu(torch.bmm(K_heat, layer2))  # (batch_size, n, output_dim)
+        return layer3
 
-        return layer2
-#
+
+
 # X = torch.randn(4,90,20)
 # adj = torch.randn(4,90,90)
 # model = HemisphericEncoder(20,20,40,diffusion_time=3)
@@ -142,7 +145,8 @@ class STPD_all(nn.Module):
         self.hidden_dim = hidden_dim
         self.num_wins = num_wins
         self.stpdlrc = nn.ModuleList([STPD(self.num_features, self.hidden_dim) for i in range(self.num_wins - 1)])
-        self.STPFGC_all = nn.ModuleList([HemisphericEncoder(self.hidden_dim, self.hidden_dim,self.hidden_dim) for i in range(self.num_wins)])
+        self.STPFGC_all = nn.ModuleList(
+            [HemisphericEncoder(self.hidden_dim, self.hidden_dim, self.hidden_dim) for i in range(self.num_wins)])
 
     def forward(self, fea_all, net_all):
         spa_nets = []
@@ -260,12 +264,13 @@ class model_all(nn.Module):
         out = F.log_softmax(self.l2(out), dim=1)
         return out, losscc, lossre
 
-lnet = torch.randn(2,6,45,45).cuda()
-lfea = torch.randn(2,6,45,90).cuda()
-rnet = torch.randn(2,6,45,45).cuda()
-rfea = torch.randn(2,6,45,90).cuda()
-cnet = torch.randn(2,6,45,45).cuda()
-model = model_all(90,20,6).cuda()
+
+lnet = torch.randn(2, 6, 45, 45).cuda()
+lfea = torch.randn(2, 6, 45, 90).cuda()
+rnet = torch.randn(2, 6, 45, 45).cuda()
+rfea = torch.randn(2, 6, 45, 90).cuda()
+cnet = torch.randn(2, 6, 45, 45).cuda()
+model = model_all(90, 20, 6).cuda()
 out = model(lnet, rnet, cnet, lfea, rfea)
 print(out[0].shape)
 
@@ -285,4 +290,3 @@ for _ in range(n_iterations):
     start_time = time.time()
 average_time = total_time / n_iterations
 print(f'Average inference time: {average_time:.6f} seconds')
-
